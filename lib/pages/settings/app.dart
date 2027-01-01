@@ -96,6 +96,12 @@ class _AppSettingsState extends State<AppSettings> {
           },
           actionTitle: 'Set'.tl,
         ).toSliver(),
+        _SwitchSetting(
+          title: "Include logins in backups".tl,
+          subtitle:
+              "Cookies and saved source accounts are stored in plain text".tl,
+          settingKey: "backupIncludeLogins",
+        ).toSliver(),
         _CallbackSetting(
           title: "Export App Data".tl,
           callback: () async {

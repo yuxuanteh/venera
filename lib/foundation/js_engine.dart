@@ -46,9 +46,22 @@ class JavaScriptRuntimeException implements Exception {
 }
 
 class JsEngine with _JSEngineApi, JsUiApi, Init {
+  /// The shared engine. It runs the user's own scripts (debug page,
+  /// custom image processing) but never a comic source.
   factory JsEngine() => _cache ?? (_cache = JsEngine._create());
 
   static JsEngine? _cache;
+
+  /// One engine per comic source, keyed by source key.
+  ///
+  /// Every source used to run in the shared engine, so any source could
+  /// read another source's saved data (including its login) by passing a
+  /// different key, or by calling the other source's methods directly.
+  /// With one engine each, a source can only reach its own data.
+  static final Map<String, JsEngine> _sourceEngines = {};
+
+  /// The source this engine belongs to, or null for the shared engine.
+  String? _sourceKey;
 
   JsEngine._create();
 
@@ -58,15 +71,74 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
 
   Dio? _dio;
 
+  /// Creates a new, empty engine for loading one comic source.
+  /// Call [bindToSource] once the source's key is known, or [dispose].
+  static Future<JsEngine> createIsolated() async {
+    var engine = JsEngine._create();
+    await engine.init();
+    return engine;
+  }
+
+  /// Marks this engine as the only engine of the source [key].
+  void bindToSource(String key) {
+    if (_sourceKey != null) {
+      throw StateError("This engine already belongs to $_sourceKey");
+    }
+    var old = _sourceEngines[key];
+    if (old != null && old != this) {
+      old.dispose();
+    }
+    _sourceKey = key;
+    _sourceEngines[key] = this;
+  }
+
+  /// The engine that runs the comic source [key].
+  static JsEngine forSource(String key) {
+    var engine = _sourceEngines[key];
+    if (engine == null) {
+      throw StateError("No JS engine for comic source $key");
+    }
+    return engine;
+  }
+
+  /// Closes the engine of the comic source [key], if there is one.
+  static void disposeSource(String key) {
+    _sourceEngines.remove(key)?.dispose();
+  }
+
+  /// Closes the engines of all comic sources.
+  static void disposeAllSources() {
+    var engines = List.of(_sourceEngines.values);
+    _sourceEngines.clear();
+    for (var engine in engines) {
+      engine.dispose();
+    }
+  }
+
   static void reset() {
+    var old = _cache;
     _cache = null;
-    _cache?.dispose();
+    old?.dispose();
     JsEngine().init();
+  }
+
+  /// Applies new network settings to the shared engine and every source engine.
+  static void resetAllDio() {
+    JsEngine().resetDio();
+    for (var engine in _sourceEngines.values) {
+      engine.resetDio();
+    }
   }
 
   void resetDio() {
     _dio = AppDio(BaseOptions(
         responseType: ResponseType.plain, validateStatus: (status) => true));
+  }
+
+  /// The source key a data request may use. A source engine always uses
+  /// its own key, whatever key the script sent.
+  String _dataKey(Map message) {
+    return _sourceKey ?? message["key"] as String;
   }
 
   static Uint8List? _jsInitCache;
@@ -127,11 +199,11 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
                 message["title"],
                 message["content"].toString());
           case 'load_data':
-            String key = message["key"];
+            String key = _dataKey(message);
             String dataKey = message["data_key"];
             return ComicSource.find(key)?.data[dataKey];
           case 'save_data':
-            String key = message["key"];
+            String key = _dataKey(message);
             String dataKey = message["data_key"];
             if (dataKey == 'setting') {
               throw "setting is not allowed to be saved";
@@ -141,7 +213,7 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
             source.data[dataKey] = data;
             source.saveData();
           case 'delete_data':
-            String key = message["key"];
+            String key = _dataKey(message);
             String dataKey = message["data_key"];
             var source = ComicSource.find(key);
             source?.data.remove(dataKey);
@@ -163,14 +235,14 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
           case "uuid":
             return const Uuid().v1();
           case "load_setting":
-            String key = message["key"];
+            String key = _dataKey(message);
             String settingKey = message["setting_key"];
             var source = ComicSource.find(key)!;
             return source.data["settings"]?[settingKey] ??
                 source.settings?[settingKey]!['default'] ??
                 (throw "Setting not found: $settingKey");
           case "isLogged":
-            return ComicSource.find(message["key"])!.isLogged;
+            return ComicSource.find(_dataKey(message))!.isLogged;
           // temporary solution for [setTimeout] function
           // TODO: implement [setTimeout] in quickjs project
           case "delay":
@@ -282,7 +354,14 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
   }
 
   void dispose() {
-    _cache = null;
+    // Only forget the shared engine if this is it; closing a source's
+    // engine must not drop the shared one.
+    if (identical(_cache, this)) {
+      _cache = null;
+    }
+    if (_sourceKey != null && identical(_sourceEngines[_sourceKey], this)) {
+      _sourceEngines.remove(_sourceKey);
+    }
     _closed = true;
     _engine?.close();
     _engine?.port.close();

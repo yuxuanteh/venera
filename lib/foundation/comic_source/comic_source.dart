@@ -75,7 +75,8 @@ class ComicSourceManager with ChangeNotifier, Init {
 
   Future reload() async {
     _sources.clear();
-    JsEngine().runCode("ComicSource.sources = {};");
+    // Each source has its own engine; close them all before loading again.
+    JsEngine.disposeAllSources();
     await doInit();
     notifyListeners();
   }
@@ -87,6 +88,7 @@ class ComicSourceManager with ChangeNotifier, Init {
 
   void remove(String key) {
     _sources.removeWhere((element) => element.key == key);
+    JsEngine.disposeSource(key);
     notifyListeners();
   }
 
@@ -246,7 +248,8 @@ class ComicSource {
   /// This allows sources to use getters for dynamic settings that can change at runtime.
   Map<String, Map<String, dynamic>>? getSettingsDynamic() {
     try {
-      var value = JsEngine().runCode("ComicSource.sources.$key.settings");
+      var value =
+          JsEngine.forSource(key).runCode("ComicSource.sources.$key.settings");
       if (value is Map) {
         var newMap = <String, Map<String, dynamic>>{};
         for (var e in value.entries) {

@@ -92,6 +92,7 @@ class Appdata with Init {
     "webdav",
     "disableSyncFields",
     "deviceId",
+    "backupIncludeLogins",
   ];
 
   /// Sync data from another device
@@ -231,6 +232,9 @@ class Settings with ChangeNotifier {
     'deviceSpecificSettings': <String, Map<String, dynamic>>{},
     'deviceId': '',
     'ignoreBadCertificate': false,
+    // Off by default: backups and WebDAV uploads leave out cookies and the
+    // logins saved by comic sources, which are stored in plain text.
+    'backupIncludeLogins': false,
     'readerScrollSpeed': 1.0, // 0.5 - 3.0
     'localFavoritesFirst': true,
     'autoCloseFavoritePanel': false,

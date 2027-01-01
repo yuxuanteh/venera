@@ -1,5 +1,7 @@
 {
   "zh_CN": {
+    "Include logins in backups": "备份中包含登录信息",
+    "Cookies and saved source accounts are stored in plain text": "Cookie 和漫画源保存的账号密码会以明文存入备份",
     "Home": "主页",
     "Favorites": "收藏",
     "Explore": "发现",
@@ -442,6 +444,8 @@
     "Mouse scroll speed": "鼠标滚动速度"
   },
   "zh_TW": {
+    "Include logins in backups": "備份中包含登入資訊",
+    "Cookies and saved source accounts are stored in plain text": "Cookie 和漫畫源儲存的帳號密碼會以明文存入備份",
     "Home": "首頁",
     "Favorites": "收藏",
     "Explore": "探索",

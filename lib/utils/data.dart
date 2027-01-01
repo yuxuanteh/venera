@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'package:sqlite3/sqlite3.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
@@ -15,11 +17,49 @@ import 'package:zip_flutter/zip_flutter.dart';
 
 import 'io.dart';
 
+/// Removes saved logins from a comic source's `.data` JSON.
+/// Sources keep the user's account name and password under "account".
+@visibleForTesting
+String stripLoginFromSourceData(String json) {
+  try {
+    var data = jsonDecode(json);
+    if (data is Map) {
+      data.remove("account");
+      return jsonEncode(data);
+    }
+  } catch (_) {
+    // Not valid JSON: leave it out rather than risk copying a secret.
+    return "{}";
+  }
+  return json;
+}
+
+/// Removes the WebDAV password (settings.webdav = [url, user, password])
+/// from an appdata JSON file's content.
+@visibleForTesting
+String stripSecretsFromAppdata(String json) {
+  var data = jsonDecode(json);
+  if (data is Map && data["settings"] is Map) {
+    var webdav = data["settings"]["webdav"];
+    if (webdav is List && webdav.length >= 3) {
+      data["settings"]["webdav"] = [webdav[0], webdav[1], ""];
+    }
+  }
+  return jsonEncode(data);
+}
+
+/// Builds a backup file.
+///
+/// Unless the "Include logins in backups" setting is on, the backup leaves
+/// out cookies (login sessions), the account name and password saved by
+/// each comic source, and the WebDAV password. Before this, every backup and
+/// every WebDAV upload carried them in plain text.
 Future<File> exportAppData([bool sync = true]) async {
   var time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
   var cacheFilePath = FilePath.join(App.cachePath, '$time.venera');
   var cacheFile = File(cacheFilePath);
   var dataPath = App.dataPath;
+  var includeLogins = appdata.settings['backupIncludeLogins'] == true;
   if (await cacheFile.exists()) {
     await cacheFile.delete();
   }
@@ -31,12 +71,27 @@ Future<File> exportAppData([bool sync = true]) async {
     var cookies = FilePath.join(dataPath, "cookie.db");
     zipFile.addFile("history.db", historyFile);
     zipFile.addFile("local_favorite.db", localFavoriteFile);
-    zipFile.addFile("appdata.json", appdata);
-    zipFile.addFile("cookie.db", cookies);
+    if (includeLogins) {
+      zipFile.addFile("appdata.json", appdata);
+      zipFile.addFile("cookie.db", cookies);
+    } else {
+      var content = File(appdata).readAsStringSync();
+      zipFile.addFileFromBytes(
+        "appdata.json",
+        utf8.encode(stripSecretsFromAppdata(content)),
+      );
+    }
     for (var file
         in Directory(FilePath.join(dataPath, "comic_source")).listSync()) {
       if (file is File) {
-        zipFile.addFile("comic_source/${file.name}", file.path);
+        if (!includeLogins && file.name.endsWith(".data")) {
+          zipFile.addFileFromBytes(
+            "comic_source/${file.name}",
+            utf8.encode(stripLoginFromSourceData(file.readAsStringSync())),
+          );
+        } else {
+          zipFile.addFile("comic_source/${file.name}", file.path);
+        }
       }
     }
     zipFile.close();
@@ -96,13 +151,39 @@ Future<void> importAppData(File file, [bool checkVersion = false]) async {
     }
     var comicSourceDir = FilePath.join(cacheDirPath, "comic_source");
     if (Directory(comicSourceDir).existsSync()) {
-      Directory(FilePath.join(App.dataPath, "comic_source"))
-          .deleteIfExistsSync(recursive: true);
-      Directory(FilePath.join(App.dataPath, "comic_source")).createSync();
+      var localDir = Directory(FilePath.join(App.dataPath, "comic_source"));
+      // Backups made without logins have no "account" in the .data files.
+      // Keep this device's own saved logins instead of wiping them.
+      var localAccounts = <String, dynamic>{};
+      if (localDir.existsSync()) {
+        for (var file in localDir.listSync()) {
+          if (file is File && file.name.endsWith(".data")) {
+            try {
+              var data = jsonDecode(file.readAsStringSync());
+              if (data is Map && data["account"] != null) {
+                localAccounts[file.name] = data["account"];
+              }
+            } catch (_) {}
+          }
+        }
+      }
+      localDir.deleteIfExistsSync(recursive: true);
+      localDir.createSync();
       for (var file in Directory(comicSourceDir).listSync()) {
         if (file is File) {
           var targetFile =
               FilePath.join(App.dataPath, "comic_source", file.name);
+          if (file.name.endsWith(".data") &&
+              localAccounts.containsKey(file.name)) {
+            try {
+              var data = jsonDecode(file.readAsStringSync());
+              if (data is Map && data["account"] == null) {
+                data["account"] = localAccounts[file.name];
+                await File(targetFile).writeAsString(jsonEncode(data));
+                continue;
+              }
+            } catch (_) {}
+          }
           await file.copy(targetFile);
         }
       }
