@@ -48,7 +48,11 @@ class ComicSourcePage extends StatelessWidget {
           headers: {"cache-time": "no"},
         ),
       );
-      if (cancel) return;
+      if (cancel) {
+        // The source was removed above; load it back from disk.
+        await ComicSourceManager().reload();
+        return;
+      }
       controller?.close();
       await ComicSourceParser().parse(res.data!, source.filePath);
       await io.File(source.filePath).writeAsString(res.data!);
@@ -56,10 +60,14 @@ class ComicSourcePage extends StatelessWidget {
         ComicSourceManager().availableUpdates.remove(source.key);
       }
     } catch (e) {
-      if (cancel) return;
+      if (cancel) {
+        await ComicSourceManager().reload();
+        return;
+      }
       if (showLoading) {
         App.rootContext.showMessage(message: e.toString());
       } else {
+        await ComicSourceManager().reload();
         rethrow;
       }
     }
@@ -310,10 +318,14 @@ class _BodyState extends State<_Body> {
         ),
       );
       if (cancel) return;
-      controller.close();
+      if (res.statusCode != 200) {
+        throw "Invalid Status Code: ${res.statusCode}";
+      }
       await addSource(res.data!, fileName);
+      controller.close();
     } catch (e, s) {
       if (cancel) return;
+      controller.close();
       context.showMessage(message: e.toString());
       Log.error("Add comic source", "$e\n$s");
     }
@@ -328,6 +340,17 @@ class _BodyState extends State<_Body> {
   }
 }
 
+/// The same file on GitHub itself, for a file of a GitHub repository on the
+/// jsDelivr CDN, which some networks and ad blockers block.
+@visibleForTesting
+String? githubUrlOfJsDelivr(String url) {
+  var m = RegExp(r'^https://[\w-]+\.jsdelivr\.net/gh/([^/@]+/[^/@]+)@([^/]+)/(.+)$')
+      .firstMatch(url);
+  return m == null
+      ? null
+      : "https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}";
+}
+
 class _ComicSourceList extends StatefulWidget {
   const _ComicSourceList(this.onAdd);
 
@@ -339,6 +362,9 @@ class _ComicSourceList extends StatefulWidget {
 
 class _ComicSourceListState extends State<_ComicSourceList> {
   List? json;
+
+  /// Where [json] came from. Source files are next to it.
+  String loadedUrl = "";
   bool changed = false;
   var controller = TextEditingController();
 
@@ -354,24 +380,30 @@ class _ComicSourceListState extends State<_ComicSourceList> {
       });
       return;
     }
-    var dio = AppDio();
-    try {
-      var res = await dio.get<String>(controller.text);
-      if (res.statusCode != 200) {
-        throw "error";
+    var url = controller.text.trim();
+    Object? error;
+    for (var u in [url, ?githubUrlOfJsDelivr(url)]) {
+      try {
+        var res = await AppDio().get<String>(u);
+        var list = jsonDecode(res.data!) as List;
+        if (mounted) {
+          setState(() {
+            json = list;
+            loadedUrl = u;
+          });
+        }
+        return;
+      } catch (e, s) {
+        Log.error("Comic source list", "$u\n$e", s);
+        // The first address is the one the user set, so show its error.
+        error ??= e is DioException ? (e.message ?? e.error ?? e) : e;
       }
-      if (mounted) {
-        setState(() {
-          json = jsonDecode(res.data!);
-        });
-      }
-    } catch (e) {
-      context.showMessage(message: "Network error".tl);
-      if (mounted) {
-        setState(() {
-          json = [];
-        });
-      }
+    }
+    if (mounted) {
+      context.showMessage(message: "${"Network error".tl}: $error");
+      setState(() {
+        json = [];
+      });
     }
   }
 
@@ -480,8 +512,7 @@ class _ComicSourceListState extends State<_ComicSourceList> {
                   var fileName = json![index]["fileName"];
                   var url = json![index]["url"];
                   if (url == null || !(url.toString()).isURL) {
-                    var listUrl =
-                        appdata.settings['comicSourceListUrl'] as String;
+                    var listUrl = loadedUrl;
                     if (listUrl
                         .replaceFirst("https://", "")
                         .replaceFirst("http://", "")

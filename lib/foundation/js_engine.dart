@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -46,9 +47,22 @@ class JavaScriptRuntimeException implements Exception {
 }
 
 class JsEngine with _JSEngineApi, JsUiApi, Init {
+  /// The shared engine. It runs the user's own scripts (debug page,
+  /// custom image processing) but never a comic source.
   factory JsEngine() => _cache ?? (_cache = JsEngine._create());
 
   static JsEngine? _cache;
+
+  /// One engine per comic source, keyed by source key.
+  ///
+  /// Every source used to run in the shared engine, so any source could
+  /// read another source's saved data (including its login) by passing a
+  /// different key, or by calling the other source's methods directly.
+  /// With one engine each, a source can only reach its own data.
+  static final Map<String, JsEngine> _sourceEngines = {};
+
+  /// The source this engine belongs to, or null for the shared engine.
+  String? _sourceKey;
 
   JsEngine._create();
 
@@ -56,17 +70,80 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
 
   bool _closed = true;
 
+  /// Results of running async scripts, failed by [dispose] because a closed
+  /// engine never finishes them.
+  final _pending = <Completer<dynamic>>{};
+
   Dio? _dio;
 
+  /// Creates a new, empty engine for loading one comic source.
+  /// Call [bindToSource] once the source's key is known, or [dispose].
+  static Future<JsEngine> createIsolated() async {
+    var engine = JsEngine._create();
+    await engine.init();
+    return engine;
+  }
+
+  /// Marks this engine as the only engine of the source [key].
+  void bindToSource(String key) {
+    if (_sourceKey != null) {
+      throw StateError("This engine already belongs to $_sourceKey");
+    }
+    var old = _sourceEngines[key];
+    if (old != null && old != this) {
+      old.dispose();
+    }
+    _sourceKey = key;
+    _sourceEngines[key] = this;
+  }
+
+  /// The engine that runs the comic source [key].
+  static JsEngine forSource(String key) {
+    var engine = _sourceEngines[key];
+    if (engine == null) {
+      throw StateError("No JS engine for comic source $key");
+    }
+    return engine;
+  }
+
+  /// Closes the engine of the comic source [key], if there is one.
+  static void disposeSource(String key) {
+    _sourceEngines.remove(key)?.dispose();
+  }
+
+  /// Closes the engines of all comic sources.
+  static void disposeAllSources() {
+    var engines = List.of(_sourceEngines.values);
+    _sourceEngines.clear();
+    for (var engine in engines) {
+      engine.dispose();
+    }
+  }
+
   static void reset() {
+    var old = _cache;
     _cache = null;
-    _cache?.dispose();
+    old?.dispose();
     JsEngine().init();
+  }
+
+  /// Applies new network settings to the shared engine and every source engine.
+  static void resetAllDio() {
+    JsEngine().resetDio();
+    for (var engine in _sourceEngines.values) {
+      engine.resetDio();
+    }
   }
 
   void resetDio() {
     _dio = AppDio(BaseOptions(
         responseType: ResponseType.plain, validateStatus: (status) => true));
+  }
+
+  /// The source key a data request may use. A source engine always uses
+  /// its own key, whatever key the script sent.
+  String _dataKey(Map message) {
+    return _sourceKey ?? message["key"] as String;
   }
 
   static Uint8List? _jsInitCache;
@@ -127,11 +204,11 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
                 message["title"],
                 message["content"].toString());
           case 'load_data':
-            String key = message["key"];
+            String key = _dataKey(message);
             String dataKey = message["data_key"];
             return ComicSource.find(key)?.data[dataKey];
           case 'save_data':
-            String key = message["key"];
+            String key = _dataKey(message);
             String dataKey = message["data_key"];
             if (dataKey == 'setting') {
               throw "setting is not allowed to be saved";
@@ -141,7 +218,7 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
             source.data[dataKey] = data;
             source.saveData();
           case 'delete_data':
-            String key = message["key"];
+            String key = _dataKey(message);
             String dataKey = message["data_key"];
             var source = ComicSource.find(key);
             source?.data.remove(dataKey);
@@ -163,14 +240,14 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
           case "uuid":
             return const Uuid().v1();
           case "load_setting":
-            String key = message["key"];
+            String key = _dataKey(message);
             String settingKey = message["setting_key"];
             var source = ComicSource.find(key)!;
             return source.data["settings"]?[settingKey] ??
                 source.settings?[settingKey]!['default'] ??
                 (throw "Setting not found: $settingKey");
           case "isLogged":
-            return ComicSource.find(message["key"])!.isLogged;
+            return ComicSource.find(_dataKey(message))!.isLogged;
           // temporary solution for [setTimeout] function
           // TODO: implement [setTimeout] in quickjs project
           case "delay":
@@ -206,7 +283,10 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
       }
       return null;
     } catch (e, s) {
-      Log.error("Failed to handle message: $message\n$e\n$s", "JsEngine");
+      // Log only the method name: the full message can hold passwords,
+      // cookies or request bodies, and the log can be exported and shared.
+      var method = message is Map ? message["method"] : message.runtimeType;
+      Log.error("JsEngine", "Failed to handle message ($method)\n$e\n$s");
       rethrow;
     }
   }
@@ -219,10 +299,18 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
       var headers = Map<String, dynamic>.from(req["headers"] ?? {});
       var extra = Map<String, dynamic>.from(req["extra"] ?? {});
       if (headers["user-agent"] == null && headers["User-Agent"] == null) {
-        headers["User-Agent"] = webUA;
+        // MangaDex sends apps that pose as a browser to a check page.
+        var host = Uri.tryParse(req["url"].toString())?.host ?? "";
+        headers["User-Agent"] =
+            host == "mangadex.org" || host.endsWith(".mangadex.org")
+                ? "venera/v${App.version}"
+                : webUA;
       }
       var dio = _dio;
-      if (headers['http_client'] == "dart:io") {
+      // "http_client" is an option for this app, not a real header,
+      // so take it out before the request goes to the site.
+      var httpClient = headers.remove('http_client');
+      if (httpClient == "dart:io") {
         dio = Dio(BaseOptions(
           responseType: ResponseType.plain,
           validateStatus: (status) => true,
@@ -236,7 +324,9 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
         );
         dio.interceptors
             .add(CookieManagerSql(SingleInstanceCookieJar.instance!));
-        dio.interceptors.add(LogInterceptor());
+        // Headers hold cookies and tokens, so keep them out of the output.
+        dio.interceptors.add(
+            LogInterceptor(requestHeader: false, responseHeader: false));
       }
       response = await dio!.request(req["url"],
           data: req["data"],
@@ -272,14 +362,50 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
   }
 
   dynamic runCode(String js, [String? name]) {
-    return _engine!.evaluate(js, name: name);
+    if (_closed) {
+      // Evaluating on a closed engine would silently create a new runtime.
+      throw StateError("The JS engine is closed");
+    }
+    var result = _engine!.evaluate(js, name: name);
+    if (result is! Future) return result;
+    var completer = Completer<dynamic>();
+    _pending.add(completer);
+    result.then((value) {
+      if (_pending.remove(completer)) completer.complete(value);
+    }, onError: (Object e, StackTrace s) {
+      if (_pending.remove(completer)) completer.completeError(e, s);
+    });
+    // Like the engine's own futures: no crash if nobody awaits the result.
+    completer.future.ignore();
+    return completer.future;
   }
 
   void dispose() {
-    _cache = null;
+    // Only forget the shared engine if this is it; closing a source's
+    // engine must not drop the shared one.
+    if (identical(_cache, this)) {
+      _cache = null;
+    }
+    if (_sourceKey != null && identical(_sourceEngines[_sourceKey], this)) {
+      _sourceEngines.remove(_sourceKey);
+    }
     _closed = true;
-    _engine?.close();
-    _engine?.port.close();
+    var engine = _engine;
+    _engine = null;
+    try {
+      engine?.close();
+    } catch (e) {
+      // close() frees everything, then throws if Dart still held references
+      // to JS functions (settings callbacks, running requests). That is
+      // expected here and must not stop the sources from being reloaded.
+      Log.warning("JS Engine", "References left when closing an engine");
+    }
+    engine?.port.close();
+    var pending = List.of(_pending);
+    _pending.clear();
+    for (var completer in pending) {
+      completer.completeError("The comic source was reloaded or removed");
+    }
   }
 }
 

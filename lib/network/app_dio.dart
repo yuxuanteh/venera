@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:rhttp/rhttp.dart' as rhttp;
 import 'package:venera/foundation/appdata.dart';
@@ -15,11 +16,66 @@ import 'cookie_jar.dart';
 
 export 'package:dio/dio.dart';
 
+const _secretWords = r'(?:token|passw|pwd|secret|session|cookie|credential|'
+    r'signature|jwt|api[_-]?key|auth(?!ors?\b))';
+
+final _secretName = RegExp(_secretWords, caseSensitive: false);
+
+final _secretJsonField = RegExp(
+  '("[\\w-]*$_secretWords[\\w-]*"\\s*:\\s*)'
+  r'("(?:\\.|[^"\\])*"?|-?\d[\d.]*)',
+  caseSensitive: false,
+);
+
+final _secretQueryField = RegExp(
+  '([?&][\\w-]*$_secretWords[\\w-]*=)[^&#\\s]*',
+  caseSensitive: false,
+);
+
+const _mask = "********";
+
+/// Hides values of fields that look like logins in JSON text and URLs.
+/// The log is written to a file that users export and share.
+@visibleForTesting
+String redactSecrets(String text) => text
+    .replaceAllMapped(_secretJsonField, (m) => '${m[1]}"$_mask"')
+    .replaceAllMapped(_secretQueryField, (m) => '${m[1]}$_mask');
+
+/// Hides headers that carry logins, such as Cookie and Authorization.
+@visibleForTesting
+Map<String, dynamic> redactHeaders(Map<String, dynamic> headers) =>
+    headers.map((k, v) => MapEntry(k, _secretName.hasMatch(k) ? _mask : v));
+
 class MyLogInterceptor implements Interceptor {
+  static String _bodyForLog(Object? data) {
+    String text;
+    if (data is List<int>) {
+      try {
+        text = utf8.decode(data, allowMalformed: false);
+      } catch (e) {
+        return "<Bytes>\nlength:${data.length}";
+      }
+    } else if (data is Map || data is List) {
+      try {
+        text = jsonEncode(data);
+      } catch (e) {
+        return "<${data.runtimeType}>";
+      }
+    } else {
+      text = data.toString();
+    }
+    // Cut first, so a long page is not searched for nothing.
+    if (!Log.ignoreLimitation && text.length > Log.maxLogLength) {
+      text = "${text.substring(0, Log.maxLogLength)}...";
+    }
+    return redactSecrets(text);
+  }
+
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
     Log.error("Network",
-        "${err.requestOptions.method} ${err.requestOptions.path}\n$err\n${err.response?.data.toString()}");
+        "${redactSecrets("${err.requestOptions.method} ${err.requestOptions.path}\n$err")}\n"
+            "${_bodyForLog(err.response?.data)}");
     switch (err.type) {
       case DioExceptionType.badResponse:
         var statusCode = err.response?.statusCode;
@@ -73,51 +129,33 @@ class MyLogInterceptor implements Interceptor {
       Response<dynamic> response, ResponseInterceptorHandler handler) {
     var headers = response.headers.map.map((key, value) => MapEntry(
         key.toLowerCase(), value.length == 1 ? value.first : value.toString()));
-    headers.remove("cookie");
-    String content;
-    if (response.data is List<int>) {
-      try {
-        content = utf8.decode(response.data, allowMalformed: false);
-      } catch (e) {
-        content = "<Bytes>\nlength:${response.data.length}";
-      }
-    } else {
-      content = response.data.toString();
-    }
+
     Log.addLog(
         (response.statusCode != null && response.statusCode! < 400)
             ? LogLevel.info
             : LogLevel.error,
         "Network",
-        "Response ${response.realUri.toString()} ${response.statusCode}\n"
-            "headers:\n$headers\n$content");
+        "Response ${redactSecrets(response.realUri.toString())} ${response.statusCode}\n"
+            "headers:\n${redactHeaders(headers)}\n${_bodyForLog(response.data)}");
     handler.next(response);
   }
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    const String headerMask = "********";
-    const String dataMask = "****** DATA_PROTECTED ******";
+    var headers = redactHeaders(options.headers);
+    // Sources can ask for more headers to be hidden.
+    var extraMasked = options.extra["maskHeadersInLog"];
+    if (extraMasked is List) {
+      headers = headers
+          .map((k, v) => MapEntry(k, extraMasked.contains(k) ? _mask : v));
+    }
+    // Never log the body: a login request carries the password in it, in a
+    // format that only the source knows.
     Log.info(
         "Network",
-        "${options.method} ${options.uri}\n"
-            "headers:\n${
-              options.extra.containsKey("maskHeadersInLog")
-                ? options.headers.map((key, value) =>
-                  MapEntry(
-                    key,
-                    options.extra["maskHeadersInLog"].contains(key)
-                      ? headerMask
-                      : value
-                  ))
-                : options.headers
-            }\n"
-            "data:\n${
-              options.extra["maskDataInLog"] == true
-                ? dataMask
-                : options.data
-            }"
-    );
+        "${options.method} ${redactSecrets(options.uri.toString())}\n"
+            "headers:\n$headers\n"
+            "data:\n${options.data == null ? null : "<hidden>"}");
     options.connectTimeout = const Duration(seconds: 15);
     options.receiveTimeout = const Duration(seconds: 15);
     options.sendTimeout = const Duration(seconds: 15);

@@ -263,7 +263,7 @@ class __DNSOverridesState extends State<_DNSOverrides> {
     }
     appdata.settings['dnsOverrides'] = map;
     appdata.saveData();
-    JsEngine().resetDio();
+    JsEngine.resetAllDio();
     super.dispose();
   }
 

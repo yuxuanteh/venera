@@ -139,7 +139,7 @@ class CookieJarSql {
         cookies.add(cookie);
       }
       catch(_) {
-        Log.warning("Network", "Invalid cookie header: $header");
+        Log.warning("Network", "Invalid cookie header from ${uri.host}");
         continue;
       }
     }

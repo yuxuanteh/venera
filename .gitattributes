@@ -1,0 +1,3 @@
+# With CRLF line ends, rhttp's build tool cannot read the Rust version and uses
+# the newest Rust, which may not work with our NDK.
+rust-toolchain.toml text eol=lf

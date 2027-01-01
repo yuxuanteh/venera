@@ -6,7 +6,8 @@ file = open('pubspec.yaml', 'r')
 content = file.read()
 file.close()
 
-subprocess.run(["flutter", "build", "windows"], shell=True)
+# Stop here if the Flutter build fails, instead of packaging an old build.
+subprocess.run(["flutter", "build", "windows"], shell=True, check=True)
 
 if os.path.exists("build/app-windows.zip"):
     os.remove("build/app-windows.zip")
@@ -14,27 +15,30 @@ if os.path.exists("build/app-windows.zip"):
 version = str.split(str.split(content, 'version: ')[1], '+')[0]
 
 subprocess.run(["tar", "-a", "-c", "-f", f"build/windows/Venera-{version}-windows.zip", "-C", "build/windows/x64/runner/Release", "*"]
-               , shell=True)
+               , shell=True, check=True)
 
-issContent = ""
 file = open('windows/build.iss', 'r')
 issContent = file.read()
+file.close()
 newContent = issContent
 newContent = newContent.replace("{{version}}", version)
 newContent = newContent.replace("{{root_path}}", os.getcwd())
-file.close()
-file = open('windows/build.iss', 'w')
-file.write(newContent)
-file.close()
 
 if not os.path.exists("windows/ChineseSimplified.isl"):
-    # download ChineseSimplified.isl
-    url = "https://cdn.jsdelivr.net/gh/kira-96/Inno-Setup-Chinese-Simplified-Translation@latest/ChineseSimplified.isl"
-    response = httpx.get(url)
+    # Pinned to one commit instead of "@latest", so the installer build
+    # does not change when that repository changes.
+    url = "https://cdn.jsdelivr.net/gh/kira-96/Inno-Setup-Chinese-Simplified-Translation@1ff90acc4ed4aee82b1cda43253243deee3daed4/ChineseSimplified.isl"
+    response = httpx.get(url, timeout=60, follow_redirects=True)
+    response.raise_for_status()
     with open('windows/ChineseSimplified.isl', 'wb') as file:
         file.write(response.content)
 
-subprocess.run(["iscc", "windows/build.iss"], shell=True)
-
-with open('windows/build.iss', 'w') as file:
-    file.write(issContent)
+# build.iss is edited in place for the installer build; always put the
+# template back, even if the installer build fails.
+try:
+    with open('windows/build.iss', 'w') as file:
+        file.write(newContent)
+    subprocess.run(["iscc", "windows/build.iss"], shell=True, check=True)
+finally:
+    with open('windows/build.iss', 'w') as file:
+        file.write(issContent)

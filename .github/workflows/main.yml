@@ -9,7 +9,7 @@ jobs:
   Build_MacOS:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
           channel: "stable"
@@ -22,7 +22,12 @@ jobs:
         env:
           CERTIFICATE: ${{ secrets.CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+        # Skipped in a fork that has no CERTIFICATE secret.
         run: |
+          if [ -z "$CERTIFICATE" ]; then
+            echo "No CERTIFICATE secret, building without importing a certificate"
+            exit 0
+          fi
           echo "$CERTIFICATE" | base64 --decode > signing_certificate.p12
           security import signing_certificate.p12 -k ~/Library/Keychains/login.keychain -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
 
@@ -57,7 +62,7 @@ jobs:
   Build_IOS:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
           channel: "stable"
@@ -83,7 +88,7 @@ jobs:
   Build_Android:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
       - run: rm -rf /opt/hostedtoolcache
       - uses: subosito/flutter-action@v2
         with:
@@ -94,7 +99,13 @@ jobs:
         env:
           STORE_FILE: ${{ secrets.ANDROID_KEYSTORE }}
           PROPERTY_FILE: ${{ secrets.ANDROID_KEY_PROPERTIES }}
+        # Without these secrets the build falls back to the debug key
+        # (see android/app/build.gradle).
         run: |
+            if [ -z "$STORE_FILE" ] || [ -z "$PROPERTY_FILE" ]; then
+              echo "No signing secrets, the APK will use the debug key"
+              exit 0
+            fi
             echo "$STORE_FILE" | base64 --decode > android/keystore.jks
             echo "$PROPERTY_FILE" > android/key.properties
       - uses: actions/setup-java@v4
@@ -112,7 +123,7 @@ jobs:
   Build_Windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
       - name: install dependencies
         run: | 
           choco install yq -y
@@ -144,7 +155,7 @@ jobs:
       - run: |
           sudo apt-get update -y
           sudo apt-get install -y ninja-build libgtk-3-dev webkit2gtk-4.1
-          dart pub global activate -s git https://github.com/venera-app/flutter_to_debian.git
+          dart pub global activate -s git https://github.com/yuxuanteh/flutter_to_debian.git
       - run: python3 debian/build.py x64
       - run: dart run flutter_to_arch
       - run: |
@@ -172,7 +183,7 @@ jobs:
           flutter pub get
           sudo apt-get update -y
           sudo apt-get install -y ninja-build libgtk-3-dev webkit2gtk-4.1
-          dart pub global activate -s git https://github.com/venera-app/flutter_to_debian.git
+          dart pub global activate -s git https://github.com/yuxuanteh/flutter_to_debian.git
       - name: "Patch font"
         run: |
           dart run patch/font.dart
@@ -184,8 +195,10 @@ jobs:
 
   Release:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     needs: [Build_MacOS, Build_IOS, Build_Android, Build_Windows, Build_Linux, Build_Linux_ARM64]
-    if: github.event_name == 'release'  # 仅在 push 事件时执行
+    if: github.event_name == 'release'  # only when a release is published
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -228,4 +241,6 @@ jobs:
             outputs/*.zst
             outputs/*.AppImage
         env:
-          GITHUB_TOKEN: ${{ secrets.ACTION_GITHUB_TOKEN }}
+          # The built-in token is enough to attach files to a release
+          # in this repository; no personal token secret is needed.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

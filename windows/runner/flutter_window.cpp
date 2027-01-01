@@ -51,7 +51,10 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
 FlutterWindow::~FlutterWindow() {}
 
 void monitorUIThread() {
-    const auto timeout = std::chrono::seconds(5);
+    // 5 seconds was short enough to kill the app during a long import,
+    // a big sync or right after the PC wakes from sleep, possibly in the
+    // middle of a database write. 30 seconds still catches a real hang.
+    const auto timeout = std::chrono::seconds(30);
 
     while (mainThreadAlive.load()) {
         auto now = std::chrono::steady_clock::now();
