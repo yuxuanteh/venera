@@ -319,7 +319,9 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
         );
         dio.interceptors
             .add(CookieManagerSql(SingleInstanceCookieJar.instance!));
-        dio.interceptors.add(LogInterceptor());
+        // Headers hold cookies and tokens, so keep them out of the output.
+        dio.interceptors.add(
+            LogInterceptor(requestHeader: false, responseHeader: false));
       }
       response = await dio!.request(req["url"],
           data: req["data"],
