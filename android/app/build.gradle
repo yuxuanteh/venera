@@ -144,3 +144,19 @@ dependencies {
     implementation "androidx.activity:activity-ktx:1.10.1"
     implementation 'androidx.documentfile:documentfile:1.0.1'
 }
+
+// On Windows a failed Rust build does not stop Gradle. Without this check the
+// result is an app that starts but has no network.
+tasks.configureEach { task ->
+    if (task.name ==~ /merge(Debug|Profile|Release)NativeLibs/) {
+        task.doLast {
+            task.outputs.files.files.each { dir ->
+                fileTree(dir).matching { include "**/libflutter.so" }.each { flutterLib ->
+                    if (!new File(flutterLib.parentFile, "librhttp.so").exists()) {
+                        throw new GradleException("librhttp.so is missing for ${flutterLib.parentFile.name}: its Rust build failed")
+                    }
+                }
+            }
+        }
+    }
+}
