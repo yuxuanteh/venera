@@ -18,20 +18,34 @@ import 'package:zip_flutter/zip_flutter.dart';
 import 'io.dart';
 
 /// Removes saved logins from a comic source's `.data` JSON.
-/// Sources keep the user's account name and password under "account".
+///
+/// Only the user's settings for the source are kept. Logins are stored under
+/// "account" and "_localStorage" (web page login), but sources also save
+/// tokens under any name they like, so nothing else is safe to copy.
 @visibleForTesting
 String stripLoginFromSourceData(String json) {
   try {
     var data = jsonDecode(json);
     if (data is Map) {
-      data.remove("account");
-      return jsonEncode(data);
+      return jsonEncode({
+        if (data["settings"] != null) "settings": data["settings"],
+      });
     }
   } catch (_) {
     // Not valid JSON: leave it out rather than risk copying a secret.
-    return "{}";
   }
-  return json;
+  return "{}";
+}
+
+/// Merges a source's data from a backup with this device's data.
+///
+/// A backup without a login keeps this device's login: everything stored
+/// here stays, and the backup's own values (the settings) win.
+@visibleForTesting
+Map<String, dynamic> mergeSourceData(Map local, Map backup) {
+  if (backup["account"] != null) return Map.from(backup);
+  return {...local, ...backup}
+    ..["account"] = local["account"];
 }
 
 /// Removes the WebDAV password (settings.webdav = [url, user, password])
@@ -51,8 +65,8 @@ String stripSecretsFromAppdata(String json) {
 /// Builds a backup file.
 ///
 /// Unless the "Include logins in backups" setting is on, the backup leaves
-/// out cookies (login sessions), the account name and password saved by
-/// each comic source, and the WebDAV password. Before this, every backup and
+/// out cookies (login sessions), everything comic sources saved except their
+/// settings, and the WebDAV password. Before this, every backup and
 /// every WebDAV upload carried them in plain text.
 Future<File> exportAppData([bool sync = true]) async {
   var time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -62,6 +76,12 @@ Future<File> exportAppData([bool sync = true]) async {
   var includeLogins = appdata.settings['backupIncludeLogins'] == true;
   if (await cacheFile.exists()) {
     await cacheFile.delete();
+  }
+  // On a new install the settings have not been written to disk yet.
+  var settingsFile = File(
+      FilePath.join(dataPath, sync ? "syncdata.json" : "appdata.json"));
+  if (!await settingsFile.exists()) {
+    await appdata.saveData(false);
   }
   await Isolate.run(() {
     var zipFile = ZipFile.open(cacheFilePath);
@@ -154,14 +174,14 @@ Future<void> importAppData(File file, [bool checkVersion = false]) async {
       var localDir = Directory(FilePath.join(App.dataPath, "comic_source"));
       // Backups made without logins have no "account" in the .data files.
       // Keep this device's own saved logins instead of wiping them.
-      var localAccounts = <String, dynamic>{};
+      var localData = <String, Map>{};
       if (localDir.existsSync()) {
         for (var file in localDir.listSync()) {
           if (file is File && file.name.endsWith(".data")) {
             try {
               var data = jsonDecode(file.readAsStringSync());
-              if (data is Map && data["account"] != null) {
-                localAccounts[file.name] = data["account"];
+              if (data is Map) {
+                localData[file.name] = data;
               }
             } catch (_) {}
           }
@@ -173,13 +193,13 @@ Future<void> importAppData(File file, [bool checkVersion = false]) async {
         if (file is File) {
           var targetFile =
               FilePath.join(App.dataPath, "comic_source", file.name);
-          if (file.name.endsWith(".data") &&
-              localAccounts.containsKey(file.name)) {
+          var local = localData.remove(file.name);
+          if (local != null) {
             try {
               var data = jsonDecode(file.readAsStringSync());
-              if (data is Map && data["account"] == null) {
-                data["account"] = localAccounts[file.name];
-                await File(targetFile).writeAsString(jsonEncode(data));
+              if (data is Map) {
+                await File(targetFile)
+                    .writeAsString(jsonEncode(mergeSourceData(local, data)));
                 continue;
               }
             } catch (_) {}
@@ -187,7 +207,19 @@ Future<void> importAppData(File file, [bool checkVersion = false]) async {
           await file.copy(targetFile);
         }
       }
+      // The other device may have the source but no data for it at all.
+      for (var e in localData.entries) {
+        await File(FilePath.join(localDir.path, e.key))
+            .writeAsString(jsonEncode(e.value));
+      }
       await ComicSourceManager().reload();
+      // Do not keep data of sources that the backup does not have.
+      for (var name in localData.keys) {
+        var key = name.substring(0, name.length - ".data".length);
+        if (ComicSource.find(key) == null) {
+          File(FilePath.join(localDir.path, name)).deleteIfExistsSync();
+        }
+      }
     }
   } finally {
     cacheDir.deleteIgnoreError(recursive: true);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -68,6 +69,10 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
   FlutterQjs? _engine;
 
   bool _closed = true;
+
+  /// Results of running async scripts, failed by [dispose] because a closed
+  /// engine never finishes them.
+  final _pending = <Completer<dynamic>>{};
 
   Dio? _dio;
 
@@ -350,7 +355,22 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
   }
 
   dynamic runCode(String js, [String? name]) {
-    return _engine!.evaluate(js, name: name);
+    if (_closed) {
+      // Evaluating on a closed engine would silently create a new runtime.
+      throw StateError("The JS engine is closed");
+    }
+    var result = _engine!.evaluate(js, name: name);
+    if (result is! Future) return result;
+    var completer = Completer<dynamic>();
+    _pending.add(completer);
+    result.then((value) {
+      if (_pending.remove(completer)) completer.complete(value);
+    }, onError: (Object e, StackTrace s) {
+      if (_pending.remove(completer)) completer.completeError(e, s);
+    });
+    // Like the engine's own futures: no crash if nobody awaits the result.
+    completer.future.ignore();
+    return completer.future;
   }
 
   void dispose() {
@@ -363,8 +383,22 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
       _sourceEngines.remove(_sourceKey);
     }
     _closed = true;
-    _engine?.close();
-    _engine?.port.close();
+    var engine = _engine;
+    _engine = null;
+    try {
+      engine?.close();
+    } catch (e) {
+      // close() frees everything, then throws if Dart still held references
+      // to JS functions (settings callbacks, running requests). That is
+      // expected here and must not stop the sources from being reloaded.
+      Log.warning("JS Engine", "References left when closing an engine");
+    }
+    engine?.port.close();
+    var pending = List.of(_pending);
+    _pending.clear();
+    for (var completer in pending) {
+      completer.completeError("The comic source was reloaded or removed");
+    }
   }
 }
 

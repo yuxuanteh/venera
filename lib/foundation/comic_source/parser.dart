@@ -150,7 +150,9 @@ class ComicSourceParser {
 
       _engine.runCode("""
       ComicSource.sources.$_key = this['temp'];
-    """);
+      null;
+    """); // `null` keeps the whole source object from being returned to Dart,
+      // which would hold references to its functions forever.
       _engine.bindToSource(_key!);
       bound = true;
 
