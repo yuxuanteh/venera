@@ -299,7 +299,12 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
       var headers = Map<String, dynamic>.from(req["headers"] ?? {});
       var extra = Map<String, dynamic>.from(req["extra"] ?? {});
       if (headers["user-agent"] == null && headers["User-Agent"] == null) {
-        headers["User-Agent"] = webUA;
+        // MangaDex sends apps that pose as a browser to a check page.
+        var host = Uri.tryParse(req["url"].toString())?.host ?? "";
+        headers["User-Agent"] =
+            host == "mangadex.org" || host.endsWith(".mangadex.org")
+                ? "venera/v${App.version}"
+                : webUA;
       }
       var dio = _dio;
       // "http_client" is an option for this app, not a real header,
