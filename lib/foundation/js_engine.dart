@@ -206,7 +206,10 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
       }
       return null;
     } catch (e, s) {
-      Log.error("Failed to handle message: $message\n$e\n$s", "JsEngine");
+      // Log only the method name: the full message can hold passwords,
+      // cookies or request bodies, and the log can be exported and shared.
+      var method = message is Map ? message["method"] : message.runtimeType;
+      Log.error("JsEngine", "Failed to handle message ($method)\n$e\n$s");
       rethrow;
     }
   }
@@ -222,7 +225,10 @@ class JsEngine with _JSEngineApi, JsUiApi, Init {
         headers["User-Agent"] = webUA;
       }
       var dio = _dio;
-      if (headers['http_client'] == "dart:io") {
+      // "http_client" is an option for this app, not a real header,
+      // so take it out before the request goes to the site.
+      var httpClient = headers.remove('http_client');
+      if (httpClient == "dart:io") {
         dio = Dio(BaseOptions(
           responseType: ResponseType.plain,
           validateStatus: (status) => true,

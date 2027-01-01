@@ -57,7 +57,15 @@ class ComicSourceParser {
   String? _name;
 
   Future<ComicSource> createAndParse(String js, String fileName) async {
-    if (!fileName.endsWith("js")) {
+    // The name can come from a URL ("a.js?v=2") or a picked file, so keep
+    // only safe characters and never allow path separators.
+    fileName = fileName.split(RegExp(r'[?#]')).first;
+    fileName = fileName.replaceAll(RegExp(r'[^A-Za-z0-9_.\-]'), '_');
+    fileName = fileName.replaceAll(RegExp(r'^\.+'), '');
+    if (fileName.isEmpty || fileName == '.js') {
+      fileName = "source.js";
+    }
+    if (!fileName.endsWith(".js")) {
       fileName = "$fileName.js";
     }
     var file = File(FilePath.join(App.dataPath, "comic_source", fileName));
@@ -68,7 +76,7 @@ class ComicSourceParser {
           FilePath.join(
             App.dataPath,
             "comic_source",
-            "${fileName.split('.').first}($i).js",
+            "${fileName.substring(0, fileName.length - 3)}($i).js",
           ),
         );
         i++;
@@ -148,7 +156,7 @@ class ComicSourceParser {
       _parseThumbnailLoadingConfigFunc(),
       filePath,
       url ?? "",
-      version ?? "1.0.0",
+      version,
       _parseCommentsLoader(),
       _parseSendCommentFunc(),
       _parseChapterCommentsLoader(),

@@ -127,6 +127,7 @@ class DataSync with ChangeNotifier {
         adapter: RHttpAdapter(),
       );
 
+      var previousVersion = appdata.settings['dataVersion'];
       try {
         appdata.settings['dataVersion']++;
         await appdata.saveData(false);
@@ -154,6 +155,10 @@ class DataSync with ChangeNotifier {
         Log.info("Upload Data", "Data uploaded successfully");
         return const Res(true);
       } catch (e, s) {
+        // Roll back the version bump, otherwise this device would later
+        // treat a newer upload from another device as already seen.
+        appdata.settings['dataVersion'] = previousVersion;
+        await appdata.saveData(false);
         Log.error("Upload Data", e, s);
         _lastError = e.toString();
         return Res.error(e.toString());
@@ -211,7 +216,9 @@ class DataSync with ChangeNotifier {
           }
         }
         Log.info("Data Sync", "Downloading data from WebDAV server");
-        var localFile = File(FilePath.join(App.cachePath, file.name!));
+        // Never use the server's file name as a local path: a name such as
+        // "../x" would write outside the cache folder.
+        var localFile = File(FilePath.join(App.cachePath, 'webdav_sync.venera'));
         await client.read2File(file.name!, localFile.path);
         await importAppData(localFile, true);
         await localFile.delete();

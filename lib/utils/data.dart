@@ -61,7 +61,8 @@ Future<void> importAppData(File file, [bool checkVersion = false]) async {
     var cookieFile = cacheDir.joinFile("cookie.db");
     if (checkVersion && appdataFile.existsSync()) {
       var data = jsonDecode(await appdataFile.readAsString());
-      var version = data["settings"]["dataVersion"];
+      // A backup without settings should not crash the import.
+      var version = data["settings"]?["dataVersion"];
       if (version is int && version <= appdata.settings["dataVersion"]) {
         return;
       }
@@ -153,7 +154,7 @@ Future<void> importPicaData(File file) async {
           if (!LocalFavoritesManager().existsFolder(folderName)) {
             LocalFavoritesManager().createFolder(folderName);
           }
-          for (var comic in db.select("SELECT * FROM \"$folderName\";")) {
+          for (var comic in db.select("SELECT * FROM ${folderName.sqlIdent};")) {
             LocalFavoritesManager().addComic(
               folderName,
               FavoriteItem(
@@ -170,7 +171,11 @@ Future<void> importPicaData(File file) async {
                   6 => 'nhentai'.hashCode,
                   _ => comic['type']
                 }),
-                tags: comic['tags'].split(','),
+                // One comic without tags used to abort the whole folder import.
+                tags: ((comic['tags'] as String?) ?? '')
+                    .split(',')
+                    .where((e) => e.isNotEmpty)
+                    .toList(),
               ),
             );
           }

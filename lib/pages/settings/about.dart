@@ -69,7 +69,7 @@ class _AboutSettingsState extends State<AboutSettings> {
           title: const Text("Github"),
           trailing: const Icon(Icons.open_in_new),
           onTap: () {
-            launchUrlString("https://github.com/venera-app/venera");
+            launchUrlString("https://github.com/yuxuanteh/venera");
           },
         ).toSliver(),
         ListTile(
@@ -86,7 +86,7 @@ class _AboutSettingsState extends State<AboutSettings> {
 
 Future<bool> checkUpdate() async {
   var res = await AppDio()
-      .get("https://cdn.jsdelivr.net/gh/venera-app/venera@master/pubspec.yaml");
+      .get("https://cdn.jsdelivr.net/gh/yuxuanteh/venera@master/pubspec.yaml");
   if (res.statusCode == 200) {
     var data = loadYaml(res.data);
     if (data["version"] != null) {
@@ -117,7 +117,7 @@ Future<void> checkUpdateUi([bool showMessageIfNoUpdate = true, bool delay = fals
                   onPressed: () {
                     Navigator.pop(context);
                     launchUrlString(
-                        "https://github.com/venera-app/venera/releases");
+                        "https://github.com/yuxuanteh/venera/releases");
                   },
                   child: Text("Update".tl),
                 ),
@@ -134,14 +134,16 @@ Future<void> checkUpdateUi([bool showMessageIfNoUpdate = true, bool delay = fals
 
 /// return true if version1 > version2
 bool _compareVersion(String version1, String version2) {
-  var v1 = version1.split(".");
-  var v2 = version2.split(".");
-  for (var i = 0; i < v1.length; i++) {
-    if (int.parse(v1[i]) > int.parse(v2[i])) {
-      return true;
-    }
-    if (int.parse(v1[i]) < int.parse(v2[i])) {
-      return false;
+  // Treat a missing or non-numeric part as 0, so "1.7" vs "1.6.3"
+  // no longer throws a RangeError and hides the update.
+  var v1 = version1.split(".").map((e) => int.tryParse(e) ?? 0).toList();
+  var v2 = version2.split(".").map((e) => int.tryParse(e) ?? 0).toList();
+  var length = v1.length > v2.length ? v1.length : v2.length;
+  for (var i = 0; i < length; i++) {
+    var a = i < v1.length ? v1[i] : 0;
+    var b = i < v2.length ? v2[i] : 0;
+    if (a != b) {
+      return a > b;
     }
   }
   return false;

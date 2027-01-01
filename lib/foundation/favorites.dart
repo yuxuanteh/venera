@@ -17,6 +17,13 @@ import 'app.dart';
 import 'comic_source/comic_source.dart';
 import 'comic_type.dart';
 
+/// Quotes a folder name for use as an SQLite table name.
+/// Folder names can come from users, imports or comic sources,
+/// so a `"` inside them must be doubled.
+extension SqlIdent on String {
+  String get sqlIdent => '"${replaceAll('"', '""')}"';
+}
+
 String _getTimeString(DateTime time) {
   return time.toIso8601String().replaceFirst("T", " ").substring(0, 19);
 }
@@ -243,18 +250,18 @@ class LocalFavoritesManager with ChangeNotifier {
     var folderNames = _getFolderNamesWithDB();
     for (var folder in folderNames) {
       var columns = _db.select("""
-        pragma table_info("$folder");
+        pragma table_info(${folder.sqlIdent});
       """);
       if (!columns.any((element) => element["name"] == "translated_tags")) {
         _db.execute("""
-          alter table "$folder"
+          alter table ${folder.sqlIdent}
           add column translated_tags TEXT;
         """);
         var comics = getFolderComics(folder);
         for (var comic in comics) {
           var translatedTags = _translateTags(comic.tags);
           _db.execute("""
-            update "$folder"
+            update ${folder.sqlIdent}
             set translated_tags = ?
             where id == ? and type == ?;
           """, [translatedTags, comic.id, comic.type.value]);
@@ -310,7 +317,7 @@ class LocalFavoritesManager with ChangeNotifier {
       var hashedIds = <int, int>{};
       for (var folder in folders) {
         var rows = db.select("""
-          select id, type from "$folder";
+          select id, type from ${folder.sqlIdent};
         """);
         for (var row in rows) {
           var id = row["id"] as String;
@@ -327,7 +334,7 @@ class LocalFavoritesManager with ChangeNotifier {
     var res = <String>[];
     for (var folder in folderNames) {
       var rows = _db.select("""
-        select * from "$folder"
+        select * from ${folder.sqlIdent}
         where id == ? and type == ?;
       """, [id, type.value]);
       if (rows.isNotEmpty) {
@@ -341,7 +348,7 @@ class LocalFavoritesManager with ChangeNotifier {
     var res = <String>[];
     for (var folder in folderNames) {
       var rows = _db.select("""
-        select * from "$folder"
+        select * from ${folder.sqlIdent}
         where id == ? and type == ?;
       """, [item.id, item.type.value]);
       if (rows.isNotEmpty) {
@@ -394,7 +401,7 @@ class LocalFavoritesManager with ChangeNotifier {
   int count(String folderName) {
     return _db.select("""
       select count(*) as c
-      from "$folderName"
+      from ${folderName.sqlIdent}
     """).first["c"];
   }
 
@@ -403,20 +410,20 @@ class LocalFavoritesManager with ChangeNotifier {
   int maxValue(String folder) {
     return _db.select("""
         SELECT MAX(display_order) AS max_value
-        FROM "$folder";
+        FROM ${folder.sqlIdent};
       """).firstOrNull?["max_value"] ?? 0;
   }
 
   int minValue(String folder) {
     return _db.select("""
         SELECT MIN(display_order) AS min_value
-        FROM "$folder";
+        FROM ${folder.sqlIdent};
       """).firstOrNull?["min_value"] ?? 0;
   }
 
   List<FavoriteItem> getFolderComics(String folder) {
     var rows = _db.select("""
-        select * from "$folder"
+        select * from ${folder.sqlIdent}
         ORDER BY display_order;
       """);
     return rows.map((element) => FavoriteItem.fromRow(element)).toList();
@@ -427,7 +434,7 @@ class LocalFavoritesManager with ChangeNotifier {
     return Isolate.run(() {
       var db = sqlite3.fromPointer(p);
       var rows = db.select("""
-        select * from "$folder"
+        select * from ${folder.sqlIdent}
         ORDER BY display_order;
       """);
       return rows.map((element) => FavoriteItem.fromRow(element)).toList();
@@ -443,7 +450,7 @@ class LocalFavoritesManager with ChangeNotifier {
     var res = <FavoriteItem>{};
     for (final folder in folderNames) {
       var comics = _db.select("""
-        select * from "$folder";
+        select * from ${folder.sqlIdent};
       """);
       res.addAll(comics.map((element) => FavoriteItem.fromRow(element)));
     }
@@ -457,7 +464,7 @@ class LocalFavoritesManager with ChangeNotifier {
       var res = <FavoriteItem>{};
       for (final folder in folders) {
         var comics = db.select("""
-          select * from "$folder";
+          select * from ${folder.sqlIdent};
         """);
         res.addAll(comics.map((element) => FavoriteItem.fromRow(element)));
       }
@@ -472,10 +479,10 @@ class LocalFavoritesManager with ChangeNotifier {
 
   void addTagTo(String folder, String id, String tag) {
     _db.execute("""
-      update "$folder"
-      set tags = '$tag,' || tags
+      update ${folder.sqlIdent}
+      set tags = ? || ',' || tags
       where id == ?
-    """, [id]);
+    """, [tag, id]);
     notifyListeners();
   }
 
@@ -483,7 +490,7 @@ class LocalFavoritesManager with ChangeNotifier {
     var res = <FavoriteItemWithFolderInfo>[];
     for (final folder in folderNames) {
       var comics = _db.select("""
-        select * from "$folder";
+        select * from ${folder.sqlIdent};
       """);
       res.addAll(comics.map((element) =>
           FavoriteItemWithFolderInfo(FavoriteItem.fromRow(element), folder)));
@@ -521,7 +528,7 @@ class LocalFavoritesManager with ChangeNotifier {
       }
     }
     _db.execute("""
-      create table "$name"(
+      create table ${name.sqlIdent}(
         id text,
         name TEXT,
         author TEXT,
@@ -568,7 +575,7 @@ class LocalFavoritesManager with ChangeNotifier {
 
   bool comicExists(String folder, String id, ComicType type) {
     var res = _db.select("""
-      select * from "$folder"
+      select * from ${folder.sqlIdent}
       where id == ? and type == ?;
     """, [id, type.value]);
     return res.isNotEmpty;
@@ -576,7 +583,7 @@ class LocalFavoritesManager with ChangeNotifier {
 
   FavoriteItem getComic(String folder, String id, ComicType type) {
     var res = _db.select("""
-      select * from "$folder"
+      select * from ${folder.sqlIdent}
       where id == ? and type == ?;
     """, [id, type.value]);
     if (res.isEmpty) {
@@ -604,7 +611,7 @@ class LocalFavoritesManager with ChangeNotifier {
       throw Exception("Folder does not exists");
     }
     var res = _db.select("""
-      select * from "$folder"
+      select * from ${folder.sqlIdent}
       where id == ? and type == ?;
     """, [comic.id, comic.type.value]);
     if (res.isNotEmpty) {
@@ -623,27 +630,27 @@ class LocalFavoritesManager with ChangeNotifier {
     ];
     if (order != null) {
       _db.execute("""
-        insert into "$folder" (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
+        insert into ${folder.sqlIdent} (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
         values (?, ?, ?, ?, ?, ?, ?, ?, ?);
       """, [...params, order]);
     } else if (appdata.settings['newFavoriteAddTo'] == "end") {
       _db.execute("""
-        insert into "$folder" (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
+        insert into ${folder.sqlIdent} (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
         values (?, ?, ?, ?, ?, ?, ?, ?, ?);
       """, [...params, maxValue(folder) + 1]);
     } else {
       _db.execute("""
-        insert into "$folder" (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
+        insert into ${folder.sqlIdent} (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
         values (?, ?, ?, ?, ?, ?, ?, ?, ?);
       """, [...params, minValue(folder) - 1]);
     }
     if (updateTime != null) {
       var columns = _db.select("""
-      pragma table_info("$folder");
+      pragma table_info(${folder.sqlIdent});
     """);
       if (columns.any((element) => element["name"] == "last_update_time")) {
         _db.execute("""
-          update "$folder"
+          update ${folder.sqlIdent}
           set last_update_time = ?
           where id == ? and type == ?;
         """, [updateTime, comic.id, comic.type.value]);
@@ -670,7 +677,7 @@ class LocalFavoritesManager with ChangeNotifier {
     }
 
     var res = _db.select("""
-    select * from "$targetFolder"
+    select * from ${targetFolder.sqlIdent}
     where id == ? and type == ?;
   """, [id, type.value]);
 
@@ -679,14 +686,14 @@ class LocalFavoritesManager with ChangeNotifier {
     }
 
     _db.execute("""
-      insert into "$targetFolder" (id, name, author, type, tags, cover_path, time, display_order)
+      insert into ${targetFolder.sqlIdent} (id, name, author, type, tags, cover_path, time, display_order)
       select id, name, author, type, tags, cover_path, time, ?
-      from "$sourceFolder"
+      from ${sourceFolder.sqlIdent}
       where id == ? and type == ?;
     """, [minValue(targetFolder) - 1, id, type.value]);
 
     _db.execute("""
-    delete from "$sourceFolder"
+    delete from ${sourceFolder.sqlIdent}
     where id == ? and type == ?;
   """, [id, type.value]);
 
@@ -707,14 +714,14 @@ class LocalFavoritesManager with ChangeNotifier {
     try {
       for (var item in items) {
         _db.execute("""
-          insert or ignore into "$targetFolder" (id, name, author, type, tags, cover_path, time, display_order)
+          insert or ignore into ${targetFolder.sqlIdent} (id, name, author, type, tags, cover_path, time, display_order)
           select id, name, author, type, tags, cover_path, time, ?
-          from "$sourceFolder"
+          from ${sourceFolder.sqlIdent}
           where id == ? and type == ?;
         """, [displayOrder, item.id, item.type.value]);
 
         _db.execute("""
-          delete from "$sourceFolder"
+          delete from ${sourceFolder.sqlIdent}
           where id == ? and type == ?;
         """, [item.id, item.type.value]);
 
@@ -750,9 +757,9 @@ class LocalFavoritesManager with ChangeNotifier {
     try {
       for (var item in items) {
         _db.execute("""
-          insert or ignore into "$targetFolder" (id, name, author, type, tags, cover_path, time, display_order)
+          insert or ignore into ${targetFolder.sqlIdent} (id, name, author, type, tags, cover_path, time, display_order)
           select id, name, author, type, tags, cover_path, time, ?
-          from "$sourceFolder"
+          from ${sourceFolder.sqlIdent}
           where id == ? and type == ?;
         """, [displayOrder, item.id, item.type.value]);
 
@@ -777,7 +784,7 @@ class LocalFavoritesManager with ChangeNotifier {
   /// delete a folder
   void deleteFolder(String name) {
     _db.execute("""
-      drop table "$name";
+      drop table ${name.sqlIdent};
     """);
     _db.execute("""
       delete from folder_order
@@ -791,7 +798,7 @@ class LocalFavoritesManager with ChangeNotifier {
   void deleteComicWithId(String folder, String id, ComicType type) {
     LocalFavoriteImageProvider.delete(id, type.value);
     _db.execute("""
-      delete from "$folder"
+      delete from ${folder.sqlIdent}
       where id == ? and type == ?;
     """, [id, type.value]);
     if (counts[folder] != null) {
@@ -809,7 +816,7 @@ class LocalFavoritesManager with ChangeNotifier {
       for (var comic in comics) {
         LocalFavoriteImageProvider.delete(comic.id, comic.type.value);
         _db.execute("""
-          delete from "$folder"
+          delete from ${folder.sqlIdent}
           where id == ? and type == ?;
         """, [comic.id, comic.type.value]);
       }
@@ -838,7 +845,7 @@ class LocalFavoritesManager with ChangeNotifier {
         LocalFavoriteImageProvider.delete(comic.id, comic.type.value);
         for (var folder in folderNames) {
           _db.execute("""
-            delete from "$folder"
+            delete from ${folder.sqlIdent}
             where id == ? and type == ?;
           """, [comic.id, comic.type.value]);
         }
@@ -888,7 +895,7 @@ class LocalFavoritesManager with ChangeNotifier {
     try {
       for (int i = 0; i < newFolder.length; i++) {
         _db.execute("""
-          update "$folder"
+          update ${folder.sqlIdent}
           set display_order = ?
           where id == ? and type == ?;
         """, [
@@ -915,8 +922,8 @@ class LocalFavoritesManager with ChangeNotifier {
       throw "Invalid name";
     }
     _db.execute("""
-      ALTER TABLE "$before"
-      RENAME TO "$after";
+      ALTER TABLE ${before.sqlIdent}
+      RENAME TO ${after.sqlIdent};
     """);
     _db.execute("""
       update folder_order
@@ -941,7 +948,7 @@ class LocalFavoritesManager with ChangeNotifier {
     var followUpdatesFolder = appdata.settings['followUpdatesFolder'];
     for (final folder in folderNames) {
       var rows = _db.select("""
-        select * from "$folder"
+        select * from ${folder.sqlIdent}
         where id == ? and type == ?;
       """, [id, type.value]);
       if (rows.isNotEmpty) {
@@ -953,18 +960,18 @@ class LocalFavoritesManager with ChangeNotifier {
         if (appdata.settings['moveFavoriteAfterRead'] == "end") {
           int maxValue = _db.select("""
             SELECT MAX(display_order) AS max_value
-            FROM "$folder";
+            FROM ${folder.sqlIdent};
           """).firstOrNull?["max_value"] ?? 0;
           updateLocationSql = "display_order = ${maxValue + 1},";
         } else if (appdata.settings['moveFavoriteAfterRead'] == "start") {
           int minValue = _db.select("""
             SELECT MIN(display_order) AS min_value
-            FROM "$folder";
+            FROM ${folder.sqlIdent};
           """).firstOrNull?["min_value"] ?? 0;
           updateLocationSql = "display_order = ${minValue - 1},";
         }
         _db.execute("""
-            UPDATE "$folder"
+            UPDATE ${folder.sqlIdent}
             SET 
               $updateLocationSql
               ${followUpdatesFolder == folder ? "has_new_update = 0," : ""}
@@ -984,7 +991,7 @@ class LocalFavoritesManager with ChangeNotifier {
     keyword = keywordList.first;
     keyword = "%$keyword%";
     var res = _db.select("""
-      SELECT * FROM "$folder" 
+      SELECT * FROM ${folder.sqlIdent} 
       WHERE name LIKE ? OR author LIKE ? OR tags LIKE ? OR translated_tags LIKE ?;
     """, [keyword, keyword, keyword, keyword]);
     var comics = res.map((e) => FavoriteItem.fromRow(e)).toList();
@@ -1013,7 +1020,7 @@ class LocalFavoritesManager with ChangeNotifier {
     for (var table in folderNames) {
       keyword = "%$keyword%";
       var res = _db.select("""
-        SELECT * FROM "$table" 
+        SELECT * FROM ${table.sqlIdent} 
         WHERE name LIKE ? OR author LIKE ? OR tags LIKE ? OR translated_tags LIKE ?;
       """, [keyword, keyword, keyword, keyword]);
       for (var comic in res) {
@@ -1051,7 +1058,7 @@ class LocalFavoritesManager with ChangeNotifier {
 
   void editTags(String id, String folder, List<String> tags) {
     _db.execute("""
-        update "$folder"
+        update ${folder.sqlIdent}
         set tags = ?
         where id == ?;
       """, [tags.join(","), id]);
@@ -1065,7 +1072,7 @@ class LocalFavoritesManager with ChangeNotifier {
 
   void updateInfo(String folder, FavoriteItem comic, [bool notify = true]) {
     _db.execute("""
-      update "$folder"
+      update ${folder.sqlIdent}
       set name = ?, author = ?, cover_path = ?, tags = ?
       where id == ? and type == ?;
     """, [
@@ -1083,7 +1090,7 @@ class LocalFavoritesManager with ChangeNotifier {
 
   String folderToJson(String folder) {
     var res = _db.select("""
-      select * from "$folder";
+      select * from ${folder.sqlIdent};
     """);
     return jsonEncode({
       "info": "Generated by Venera",
@@ -1118,29 +1125,29 @@ class LocalFavoritesManager with ChangeNotifier {
   void prepareTableForFollowUpdates(String table, [bool clearData = true]) {
     // check if the table has the column "last_update_time" "has_new_update" "last_check_time"
     var columns = _db.select("""
-      pragma table_info("$table");
+      pragma table_info(${table.sqlIdent});
     """);
     if (!columns.any((element) => element["name"] == "last_update_time")) {
       _db.execute("""
-        alter table "$table"
+        alter table ${table.sqlIdent}
         add column last_update_time TEXT;
       """);
     }
     if (!columns.any((element) => element["name"] == "has_new_update")) {
       _db.execute("""
-        alter table "$table"
+        alter table ${table.sqlIdent}
         add column has_new_update int;
       """);
     }
     if (clearData) {
       _db.execute("""
-        update "$table"
+        update ${table.sqlIdent}
         set has_new_update = 0;
       """);
     }
     if (!columns.any((element) => element["name"] == "last_check_time")) {
       _db.execute("""
-        alter table "$table"
+        alter table ${table.sqlIdent}
         add column last_check_time int;
       """);
     }
@@ -1153,12 +1160,12 @@ class LocalFavoritesManager with ChangeNotifier {
     String updateTime,
   ) {
     var oldTime = _db.select("""
-      select last_update_time from "$folder"
+      select last_update_time from ${folder.sqlIdent}
       where id == ? and type == ?;
     """, [id, type.value]).first['last_update_time'];
     var hasNewUpdate = oldTime != updateTime;
     _db.execute("""
-      update "$folder"
+      update ${folder.sqlIdent}
       set last_update_time = ?, has_new_update = ?, last_check_time = ?
       where id == ? and type == ?;
     """, [
@@ -1176,7 +1183,7 @@ class LocalFavoritesManager with ChangeNotifier {
     ComicType type,
   ) {
     _db.execute("""
-      update "$folder"
+      update ${folder.sqlIdent}
       set last_check_time = ?
       where id == ? and type == ?;
     """, [DateTime.now().millisecondsSinceEpoch, id, type.value]);
@@ -1184,7 +1191,7 @@ class LocalFavoritesManager with ChangeNotifier {
 
   int countUpdates(String folder) {
     return _db.select("""
-      select count(*) as c from "$folder"
+      select count(*) as c from ${folder.sqlIdent}
       where has_new_update == 1;
     """).first['c'];
   }
@@ -1194,7 +1201,7 @@ class LocalFavoritesManager with ChangeNotifier {
       return [];
     }
     var res = _db.select("""
-      select * from "$folder"
+      select * from ${folder.sqlIdent}
       where has_new_update == 1;
     """);
     return res
@@ -1214,7 +1221,7 @@ class LocalFavoritesManager with ChangeNotifier {
       return [];
     }
     var res = _db.select("""
-      select * from "$folder";
+      select * from ${folder.sqlIdent};
     """);
     return res
         .map(
@@ -1234,7 +1241,7 @@ class LocalFavoritesManager with ChangeNotifier {
       return;
     }
     _db.execute("""
-      update "$folder"
+      update ${folder.sqlIdent}
       set has_new_update = 0
       where id == ? and type == ?;
     """, [id, type.value]);

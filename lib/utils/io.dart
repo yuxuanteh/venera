@@ -142,9 +142,18 @@ String sanitizeFileName(String fileName, {String? dir, int? maxLength}) {
     }
     length -= dir.length;
   }
-  final invalidChars = RegExp(r'[<>:"/\\|?*]');
+  // Also drop control characters, which Windows does not allow in names.
+  final invalidChars = RegExp(r'[<>:"/\\|?*\x00-\x1F]');
   final sanitizedFileName = fileName.replaceAll(invalidChars, ' ');
-  var trimmedFileName = sanitizedFileName.trim();
+  // Windows also rejects names that end with a dot or a space.
+  var trimmedFileName =
+      sanitizedFileName.trim().replaceAll(RegExp(r'[. ]+$'), '');
+  // Reserved device names such as "CON" or "nul.txt" cannot be used on Windows.
+  if (RegExp(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$',
+          caseSensitive: false)
+      .hasMatch(trimmedFileName)) {
+    trimmedFileName = '_$trimmedFileName';
+  }
   if (trimmedFileName.isEmpty) {
     throw Exception('Invalid File Name: Empty length.');
   }
@@ -152,7 +161,9 @@ String sanitizeFileName(String fileName, {String? dir, int? maxLength}) {
     throw Exception('Invalid File Name: Max length is less than 0.');
   }
   if (trimmedFileName.length > length) {
-    trimmedFileName = trimmedFileName.substring(0, length);
+    trimmedFileName = trimmedFileName
+        .substring(0, length)
+        .replaceAll(RegExp(r'[. ]+$'), '');
   }
   return trimmedFileName;
 }
@@ -407,20 +418,20 @@ class Share {
     required String mime,
   }) {
     if (!App.isWindows) {
-      s.Share.shareXFiles(
-        [s.XFile.fromData(data, mimeType: mime)],
+      s.SharePlus.instance.share(s.ShareParams(
+        files: [s.XFile.fromData(data, mimeType: mime)],
         fileNameOverrides: [filename],
-      );
+      ));
     } else {
       // write to cache
       var file = File(FilePath.join(App.cachePath, filename));
       file.writeAsBytesSync(data);
-      s.Share.shareXFiles([s.XFile(file.path)]);
+      s.SharePlus.instance.share(s.ShareParams(files: [s.XFile(file.path)]));
     }
   }
 
   static void shareText(String text) {
-    s.Share.share(text);
+    s.SharePlus.instance.share(s.ShareParams(text: text));
   }
 }
 

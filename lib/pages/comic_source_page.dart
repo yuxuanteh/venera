@@ -48,7 +48,11 @@ class ComicSourcePage extends StatelessWidget {
           headers: {"cache-time": "no"},
         ),
       );
-      if (cancel) return;
+      if (cancel) {
+        // The source was removed above; load it back from disk.
+        await ComicSourceManager().reload();
+        return;
+      }
       controller?.close();
       await ComicSourceParser().parse(res.data!, source.filePath);
       await io.File(source.filePath).writeAsString(res.data!);
@@ -56,10 +60,14 @@ class ComicSourcePage extends StatelessWidget {
         ComicSourceManager().availableUpdates.remove(source.key);
       }
     } catch (e) {
-      if (cancel) return;
+      if (cancel) {
+        await ComicSourceManager().reload();
+        return;
+      }
       if (showLoading) {
         App.rootContext.showMessage(message: e.toString());
       } else {
+        await ComicSourceManager().reload();
         rethrow;
       }
     }
